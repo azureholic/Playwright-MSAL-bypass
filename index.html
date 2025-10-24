@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MSAL Authentication</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        .container {
+            background: white;
+            padding: 40px;
+            border-radius: 10px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.2);
+            text-align: center;
+            max-width: 400px;
+            width: 90%;
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 30px;
+        }
+        button {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 12px 30px;
+            border-radius: 5px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        button:hover {
+            background: #5568d3;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        #welcomeMessage {
+            font-size: 24px;
+            color: #333;
+            margin-bottom: 20px;
+        }
+        #userInfo {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f5f5f5;
+            border-radius: 5px;
+            font-size: 14px;
+            color: #666;
+        }
+        .hidden {
+            display: none;
+        }
+        .loading {
+            color: #667eea;
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div id="loginView">
+            <h1>Welcome</h1>
+            <p>Please sign in to continue</p>
+            <button id="signInButton" onclick="signIn()">Sign In</button>
+        </div>
+        
+        <div id="welcomeView" class="hidden">
+            <h1 id="welcomeMessage"></h1>
+            <div id="userInfo"></div>
+            <button onclick="signOut()">Sign Out</button>
+        </div>
+    </div>
+
+    <script src="https://alcdn.msauth.net/browser/2.38.1/js/msal-browser.min.js"></script>
+    <script>
+        // MSAL Configuration
+        const msalConfig = {
+            auth: {
+                clientId: "YOUR_CLIENT_ID_HERE",
+                authority: "https://login.microsoftonline.com/YOUR_TENANT_ID_HERE",
+                redirectUri: window.location.origin,
+                navigateToLoginRequestUrl: false
+            },
+            cache: {
+                cacheLocation: "sessionStorage",
+                storeAuthStateInCookie: false
+            }
+        };
+
+        const loginRequest = {
+            scopes: ["User.Read"]
+        };
+        const tenantId = "YOUR_TENANT_ID_HERE";
+
+        // Initialize MSAL
+        const msalInstance = new msal.PublicClientApplication(msalConfig);
+
+        // Initialize and check for existing session
+        async function initialize() {
+            try {
+                await msalInstance.initialize();
+                // Wait a bit for MSAL to load cache from sessionStorage
+                await new Promise(resolve => setTimeout(resolve, 300));
+
+                // Check if user is already signed in
+                const accounts = msalInstance.getAllAccounts();
+                if (accounts.length > 0) {
+                    msalInstance.setActiveAccount(accounts[0]);
+                    showWelcome(accounts[0]);
+                    return;
+                }
+
+                // Fallback for pre-populated sessionStorage during automated tests
+                const cachedAccount = loadAccountFromSessionStorage();
+                if (cachedAccount) {
+                    msalInstance.setActiveAccount(cachedAccount);
+                    showWelcome(cachedAccount);
+                }
+            } catch (error) {
+                console.error("Initialization error:", error);
+            }
+        }
+
+        function loadAccountFromSessionStorage() {
+            // Use the same key patterns as the Playwright bootstrap to hydrate the account
+            try {
+                const activeKey = `${msalConfig.auth.clientId}.${tenantId}-login.microsoftonline.com-${tenantId}-ActiveAccountFilter`;
+                const rawActive = window.sessionStorage.getItem(activeKey);
+                if (!rawActive) {
+                    return null;
+                }
+
+                const active = JSON.parse(rawActive);
+                const accountKey = `${active.homeAccountId}-login.microsoftonline.com-${tenantId}`;
+                const rawAccount = window.sessionStorage.getItem(accountKey);
+                if (!rawAccount) {
+                    return null;
+                }
+
+                const accountData = JSON.parse(rawAccount);
+                return {
+                    ...accountData,
+                    name: accountData.name || accountData.username,
+                    tenantId: accountData.tenantId || tenantId,
+                    idTokenClaims: accountData.idTokenClaims || {}
+                };
+            } catch (error) {
+                console.warn("Failed to hydrate MSAL account from sessionStorage", error);
+                return null;
+            }
+        }
+
+        // Call initialize on page load
+        initialize();
+
+        async function signIn() {
+            try {
+                const response = await msalInstance.loginPopup(loginRequest);
+                handleResponse(response);
+            } catch (error) {
+                console.error("Login error:", error);
+                alert("Login failed: " + error.message);
+            }
+        }
+
+        function handleResponse(response) {
+            if (response && response.account) {
+                msalInstance.setActiveAccount(response.account);
+                showWelcome(response.account);
+            }
+        }
+
+        function showWelcome(account) {
+            // Hide login view and show welcome view
+            document.getElementById('loginView').classList.add('hidden');
+            document.getElementById('welcomeView').classList.remove('hidden');
+
+            // Get username from the account
+            const username = account.name || account.username;
+            
+            // Display welcome message
+            document.getElementById('welcomeMessage').textContent = `Welcome ${username}`;
+            
+            // Display additional user info
+            const userInfoHtml = `
+                <strong>Email:</strong> ${account.username}<br>
+                <strong>Account ID:</strong> ${account.homeAccountId.split('.')[0].substring(0, 20)}...
+            `;
+            document.getElementById('userInfo').innerHTML = userInfoHtml;
+        }
+
+        function signOut() {
+            const logoutRequest = {
+                account: msalInstance.getActiveAccount()
+            };
+            
+            msalInstance.logoutPopup(logoutRequest)
+                .then(() => {
+                    window.location.reload();
+                })
+                .catch(error => {
+                    console.error("Logout error:", error);
+                });
+        }
+    </script>
+</body>
+</html>
